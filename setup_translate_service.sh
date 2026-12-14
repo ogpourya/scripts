@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "🌐 Setting up Google Translate service for selected text (GNOME Wayland / XFCE X11)"
+echo "🌐 Setting up Google Translate service for selected text (niri / GNOME Wayland / XFCE X11)"
 echo "⚠️  Running it will safely install or update the service"
 echo ""
 
@@ -310,12 +310,96 @@ chmod +x "$SCRIPT_PATH"
 echo "✅ Translation script installed to: $SCRIPT_PATH"
 echo "📝 Log file: $LOG_DIR/translate.log"
 
-# Configure desktop keyboard shortcut (XFCE or GNOME)
+# Configure desktop keyboard shortcut (niri, XFCE or GNOME)
 echo ""
 DESKTOP_ENV="${XDG_CURRENT_DESKTOP:-}${DESKTOP_SESSION:-}"
 DESKTOP_ENV_LOWER="${DESKTOP_ENV,,}"
 
-if [[ "$DESKTOP_ENV_LOWER" == *xfce* ]] || { command -v xfconf-query >/dev/null 2>&1 && [[ "$DESKTOP_ENV_LOWER" != *gnome* ]]; }; then
+if [[ "$DESKTOP_ENV_LOWER" == *niri* ]]; then
+    echo "🔧 Configuring shortcut for niri (Ctrl+Q)..."
+    NIRI_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
+    if [ -f "$NIRI_DIR/cfg/keybinds.kdl" ]; then
+        NIRI_TARGET="$NIRI_DIR/cfg/keybinds.kdl"
+    else
+        NIRI_TARGET="$NIRI_DIR/config.kdl"
+    fi
+    if [ -f "$NIRI_TARGET" ]; then
+        NIRI_RESULT=$(python3 - "$NIRI_TARGET" "$SCRIPT_PATH" << 'PYNIRI'
+import json
+import re
+import sys
+
+target, script_path = sys.argv[1], sys.argv[2]
+with open(target, "r", encoding="utf-8") as f:
+    text = f.read()
+
+if script_path in text:
+    print("exists")
+    sys.exit(0)
+
+match = re.search(r"(?m)^\s*binds\s*\{", text)
+if not match:
+    sys.stderr.write("no binds block found\n")
+    sys.exit(1)
+
+i, depth = match.end(), 1
+while i < len(text) and depth:
+    if text.startswith("//", i):
+        nl = text.find("\n", i)
+        i = len(text) if nl == -1 else nl
+    elif text.startswith("/*", i):
+        end = text.find("*/", i + 2)
+        i = len(text) if end == -1 else end + 2
+    elif text[i] == '"':
+        i += 1
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == '"':
+                i += 1
+                break
+            else:
+                i += 1
+    elif text[i] == "{":
+        depth += 1
+        i += 1
+    elif text[i] == "}":
+        depth -= 1
+        if depth == 0:
+            break
+        i += 1
+    else:
+        i += 1
+
+if depth != 0:
+    sys.stderr.write("unterminated binds block\n")
+    sys.exit(1)
+
+binding = f"    Ctrl+Q hotkey-overlay-title=\"Translate selection\" {{ spawn {json.dumps(script_path)}; }}\n"
+line_start = text.rfind("\n", 0, i) + 1
+with open(target, "w", encoding="utf-8") as f:
+    f.write(text[:line_start] + binding + text[line_start:])
+print("added")
+PYNIRI
+        ) && NIRI_PY_OK=1 || NIRI_PY_OK=0
+        if [ "${NIRI_PY_OK:-0}" = "1" ] && { [ "$NIRI_RESULT" = "added" ] || [ "$NIRI_RESULT" = "exists" ]; }; then
+            if command -v niri >/dev/null 2>&1 && ! niri validate >/dev/null 2>&1; then
+                echo "⚠️  Note: niri config validation failed after updating $NIRI_TARGET"
+            elif [ "$NIRI_RESULT" = "exists" ]; then
+                echo "✅ Niri shortcut already present: Ctrl+Q"
+            else
+                echo "✅ niri shortcut successfully registered: Ctrl+Q"
+            fi
+        else
+            echo "⚠️  Note: Could not set niri shortcut automatically."
+            echo "   Add inside 'binds { ... }' in $NIRI_TARGET:"
+            echo "   Ctrl+Q { spawn \"$SCRIPT_PATH\"; }"
+        fi
+    else
+        echo "⚠️  Note: niri config not found at $NIRI_DIR"
+        echo "   Map Ctrl+Q to: $SCRIPT_PATH"
+    fi
+elif [[ "$DESKTOP_ENV_LOWER" == *xfce* ]] || { command -v xfconf-query >/dev/null 2>&1 && [[ "$DESKTOP_ENV_LOWER" != *gnome* ]]; }; then
     echo "🔧 Configuring shortcut for XFCE (Ctrl+Q)..."
     if xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Primary>q" -n -t string -s "$SCRIPT_PATH" 2>/dev/null; then
         echo "✅ XFCE shortcut successfully registered: Ctrl+Q"
